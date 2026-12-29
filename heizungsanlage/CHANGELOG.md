@@ -1,5 +1,38 @@
 # Änderungen
 
+## 1.36.0
+
+Abgleich mit dem Quelltext von BSB-LAN 5.1.86, für alle Anlagen und nicht nur
+für die eine, auf der entwickelt wird.
+
+- **Verschobene Parameter ziehen mit um.** BSB-LAN 5.1.83 hat 10195–10199
+  (Leistung, Fehler- und Wartungscodes) auf 10895–10899 gelegt. Wer sie
+  ausgewählt, umbenannt oder als Kachel hatte, behält sie: Der Manager stellt
+  um, sobald unter der neuen Nummer derselbe Parameter antwortet. Die Entität
+  bekommt dabei eine neue Kennung, ihre Historie beginnt neu.
+- **Ob BSB-LAN schreiben lässt, sagt ab 5.1.64 der Adapter selbst.** Dort ist
+  `buswritable` richtiggestellt und kennt auch den PPS-Bus und eine fest auf
+  „nur lesen“ übersetzte Firmware. Für ältere Fassungen bleibt es beim Blick
+  in die Konfiguration.
+- **Hinweis, wenn der Katalog aus einer anderen Firmware stammt.**
+- **BSB-LAN auf Englisch.** Übersichtskacheln, Legionellenaufheizung,
+  Programmwahl und Gruppen erkennen jetzt auch die englischen Namen. Dazu die
+  deutschen Namen der Standardregler („TWW Nennsollwert“, „TWW Freigabe“).
+- **Mehrere Regler am Bus.** Parameter anderer Geräte stehen als `8326!1` im
+  Katalog und werden beim richtigen Gerät gelesen, gestellt und angemeldet.
+  Gleiche Nummern zweier Regler überschreiben sich nicht mehr. Dafür den
+  Katalog einmal neu einlesen; bei baugleichen Reglern nennt BSB-LAN nur den
+  ersten. Meldet der Manager selbst, bekommen solche Entitäten eine neue
+  Kennung (`p8326_ziel1`).
+- **Behoben:** Die Freigabe der Zirkulationspumpe konnte als Programmwahl der
+  Heizung erscheinen.
+- **Behoben: „None“ galt als Messwert.** So meldet BSB-LAN unbelegte
+  Parameter, wenn dort der Ersatzwert für Home Assistant eingestellt ist.
+- **Behoben: Bei MQTT-Art „json“ und „rich“ stand die ganze JSON-Klammer auf
+  der Übersicht** statt des Werts darin.
+- **Behoben: Einheiten „keine“ schrieb eine 2 statt der 255**, die BSB-LAN
+  dafür kennt.
+
 ## 1.35.1
 
 - Handbuch und README auf die geprüfte Adapterfassung gezogen: **BSB-LAN

@@ -21,6 +21,8 @@ import time
 
 import paho.mqtt.client as mqtt
 
+from bsb import ist_leer, mit_ziel, zerlegen
+
 _LOGGER = logging.getLogger(__name__)
 
 DISCOVERY_PREFIX = "homeassistant"
@@ -61,8 +63,33 @@ def ohne_wert(gelesen: dict) -> bool:
         return True
     if gelesen.get("error"):
         return True
-    wert = gelesen.get("value")
-    return wert in (None, "") or str(wert).strip() in ("---", "--")
+    return ist_leer(gelesen.get("value"))
+
+
+def wert_aus_nachricht(text: str) -> str:
+    """Den Wert aus einer Meldung von BSB-LAN holen – in jeder MQTT-Art.
+
+    „einfach“ schickt den blanken Wert, „json“ und „rich“ verpacken ihn::
+
+        {"BSB-LAN": {"status": {"8326!0": "77.9"}}}
+        {"BSB-LAN": {"parameter": 8326, "value": "1", "desc": "Automatik", …}}
+
+    Unverpackt stünde sonst die ganze Klammer auf der Übersicht. Was sich
+    nicht als eine dieser beiden Formen lesen lässt, bleibt, wie es ist.
+    """
+    text = text.strip()
+    if not text.startswith("{"):
+        return text
+    try:
+        inhalt = next(iter(json.loads(text).values()))
+        if "status" in inhalt:
+            return str(next(iter(inhalt["status"].values()))).strip()
+        wert = str(inhalt["value"]).strip()
+    except (ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return text
+    # Aufzählungen kommen bei „einfach“ als „1 - Automatik“ – hier ebenso.
+    klartext = str(inhalt.get("desc") or "").strip()
+    return f"{wert} - {klartext}" if klartext else wert
 
 
 def _anschrift() -> dict:
@@ -79,7 +106,22 @@ def _anschrift() -> dict:
     return {"adresse": f"http://{name}:{port}", "dienst": "heizungsanlage"}
 
 
+def nummer_der_anmeldung(anmeldung: dict, eigenes) -> str:
+    """Welchen Parameter eine Anmeldung von BSB-LAN meint – samt Gerät.
+
+    Die ``unique_id`` beginnt mit der Nummer, das Gerät steht nur im Thema:
+    ``~`` ist ``<Präfix>/<Ziel>/<Kategorie>/<Nummer>``.
+    """
+    nummer = str(anmeldung.get("unique_id") or "").split("-")[0]
+    teile = str(anmeldung.get("~") or "").split("/")
+    return mit_ziel(nummer, teile[-3] if len(teile) >= 4 else "", eigenes)
+
+
 class Publisher:
+    # Das in BSB-LAN eingestellte Gerät. Dessen Parameter heißen hier ohne
+    # Zusatz, die der anderen „8326!1“.
+    eigenes_ziel = "0"
+
     def __init__(self, host, port, user, password, praefix=DEVICE_ID):
         self.praefix = praefix
         self.basis = praefix
@@ -172,6 +214,17 @@ class Publisher:
         if muster and self.connected.is_set():
             self._client.subscribe(muster)
 
+    def ziel_setzen(self, ziel) -> None:
+        """Welches Gerät das eingestellte ist – notfalls alles neu einsortieren."""
+        if ziel is None or str(ziel) == self.eigenes_ziel:
+            return
+        self.eigenes_ziel = str(ziel)
+        self.fremde_werte = {}
+        # Neu abonnieren bringt die „retained“-Werte noch einmal.
+        if self._horcht_werte and self.connected.is_set():
+            self._client.unsubscribe(self._horcht_werte)
+            self._client.subscribe(self._horcht_werte)
+
     def discovery_horchen(self, an: bool) -> None:
         """Mithören, wie BSB-LAN seine Entitäten in Home Assistant anmeldet."""
         muster = f"{DISCOVERY_PREFIX}/+/BSB-LAN/+/config" if an else ""
@@ -195,6 +248,17 @@ class Publisher:
         self._publish(topic, json.dumps(anmeldung, ensure_ascii=False))
         self.fremde_discovery[topic] = json.dumps(anmeldung, ensure_ascii=False)
 
+    def discovery_entfernen(self, nr: str) -> None:
+        """Eine Anmeldung von BSB-LAN zurücknehmen, die es selbst nicht mehr kennt."""
+        for topic, roh in list(self.fremde_discovery.items()):
+            try:
+                gemeint = nummer_der_anmeldung(json.loads(roh), self.eigenes_ziel)
+            except (ValueError, AttributeError):
+                continue
+            if gemeint == str(nr):
+                self._publish(topic, "")
+                self.fremde_discovery.pop(topic, None)
+
     def _nachricht(self, client, userdata, nachricht):
         if self._horcht_discovery and nachricht.topic.endswith("/config"):
             self.fremde_discovery[nachricht.topic] = nachricht.payload.decode(
@@ -209,11 +273,11 @@ class Publisher:
             return
         teile = nachricht.topic.split("/")
         # <Präfix>/<Ziel>/<Kategorie>/<Nummer>/status – die Nummer ist das,
-        # was hier zählt; sie ist dieselbe wie im Katalog.
+        # was hier zählt; mit dem Ziel zusammen ist sie dieselbe wie im Katalog.
         if len(teile) < 5 or teile[-1] != "status":
             return
-        nr = teile[-2]
-        wert = nachricht.payload.decode("utf-8", "replace").strip()
+        nr = mit_ziel(teile[-2], teile[-4], self.eigenes_ziel)
+        wert = wert_aus_nachricht(nachricht.payload.decode("utf-8", "replace"))
         self.fremde_werte[nr] = {"wert": wert, "zeit": time.time()}
         if self.auf_wert:
             self.auf_wert(nr, wert)
@@ -263,7 +327,9 @@ class Publisher:
         umbenennt, soll keine zweite Entität bekommen und die Historie der
         ersten verlieren.
         """
-        return f"p{_slug(str(eintrag.get('nr')))}"
+        nummer, ziel = zerlegen(eintrag.get("nr"))
+        # Ausgeschrieben, sonst hieße 8326!1 genau wie 8326.1.
+        return f"p{_slug(nummer)}" + (f"_ziel{_slug(ziel)}" if ziel else "")
 
     def discovery(self, auswahl: list, info: dict, vorher: list) -> list:
         """Anmelden, was ausgewählt ist – und abmelden, was fortgefallen ist."""

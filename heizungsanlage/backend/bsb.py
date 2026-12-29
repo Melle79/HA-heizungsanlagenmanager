@@ -41,6 +41,33 @@ BUENDEL = 12
 PAUSE_S = 0.4
 
 
+def ist_leer(wert) -> bool:
+    """Steht in diesem Wert nichts?
+
+    „---“ ist die Vorgabe der Firmware. Wer BSB-LAN für Home Assistant
+    einrichtet, stellt ``replaceDisabled`` aber auf „None“ – das empfiehlt
+    dessen Handbuch –, und dann kommt das Wort über HTTP wie über MQTT.
+    """
+    return wert is None or str(wert).strip() in ("", "---", "--", "None")
+
+
+def zerlegen(nr) -> tuple:
+    """„8326!1“ → ("8326", "1"), „8326“ → ("8326", "").
+
+    So schreibt BSB-LAN selbst, dass ein Parameter bei einem anderen Gerät am
+    Bus liegt als dem eingestellten. Ohne Zusatz ist das eingestellte gemeint.
+    """
+    nummer, _, ziel = str(nr).strip().partition("!")
+    return nummer, ziel
+
+
+def mit_ziel(nummer, ziel, eigenes=None) -> str:
+    """Das Gegenstück – das eingestellte Gerät bleibt ohne Zusatz."""
+    if ziel in (None, "") or str(ziel) == str(eigenes):
+        return str(nummer)
+    return f"{nummer}!{ziel}"
+
+
 class BsbFehler(RuntimeError):
     """Etwas ging schief – verbunden mit einem Satz, den man anzeigen kann.
 
@@ -103,23 +130,37 @@ class Bsb:
         """{id: {name, min, max}} – die Gliederung, die auch der Regler kennt."""
         return self._holen("JK=ALL")
 
-    def kategorie(self, nummer) -> dict:
-        """Alle Parameter einer Kategorie samt Datentyp, Einheit und Schreibrecht."""
-        return self._holen(f"JK={nummer}")
+    def kategorie(self, nummer, ziel="") -> dict:
+        """Alle Parameter einer Kategorie samt Datentyp, Einheit und Schreibrecht.
+
+        Gehört die Kategorie einem anderen Gerät am Bus, muss dessen Adresse
+        dabeistehen – sonst sucht BSB-LAN beim eingestellten und findet nichts.
+        """
+        return self._holen(f"JK={mit_ziel(nummer, ziel)}")
 
     def werte(self, parameter: list) -> dict:
         """Werte abfragen – in Häppchen, mit Pausen, damit der Bus atmen kann."""
         raus: dict = {}
-        liste = [str(p) for p in parameter if str(p).strip()]
-        for i in range(0, len(liste), BUENDEL):
-            teil = liste[i:i + BUENDEL]
+        # Je Gerät ein eigenes Bündel: Die Antwort nennt nur die Nummer, 8326
+        # und 8326!1 wären darin nicht auseinanderzuhalten. Und ein Parameter
+        # ohne Zusatz erbt in BSB-LAN das Ziel seines Vorgängers.
+        nach_ziel: dict = {}
+        for p in parameter:
+            if str(p).strip():
+                nach_ziel.setdefault(zerlegen(p)[1], []).append(str(p).strip())
+        liste = [(ziel, nummern[i:i + BUENDEL])
+                 for ziel, nummern in nach_ziel.items()
+                 for i in range(0, len(nummern), BUENDEL)]
+        for i, (ziel, teil) in enumerate(liste):
             try:
-                raus.update(self._holen("JQ=" + ",".join(teil)))
+                antwort = self._holen("JQ=" + ",".join(teil))
+                raus.update({mit_ziel(nr, ziel): wert
+                             for nr, wert in antwort.items()})
             except BsbFehler as err:
                 # Ein Aussetzer in einem Bündel darf nicht die ganze Runde
                 # kosten – die übrigen Werte sind ja in Ordnung.
                 _LOGGER.warning("Bündel %s fehlgeschlagen: %s", teil, err)
-            if i + BUENDEL < len(liste):
+            if i + 1 < len(liste):
                 time.sleep(PAUSE_S)
         return raus
 
@@ -200,11 +241,12 @@ class Bsb:
         except ValueError:
             return {}
 
-    def discovery(self, senden: bool, ziel=0) -> None:
+    def discovery(self, senden: bool, ziel="") -> None:
         """Die Auto-Discovery-Nachrichten senden oder widerrufen.
 
-        ``/M1!<ziel>`` meldet alle Parameter der Logliste in Home Assistant an,
-        ``/M0!<ziel>`` nimmt sie zurück.
+        ``/M1!<ziel>`` meldet die Parameter der Logliste in Home Assistant an,
+        die bei diesem Gerät liegen, ``/M0!<ziel>`` nimmt sie zurück. Ohne Ziel
+        ist das eingestellte Gerät gemeint – das muss nicht die 0 sein.
 
         **Widerrufen kann BSB-LAN nur, was es gerade führt.** Wer erst die
         Liste ändert und dann widerruft, widerruft die neuen Einträge und
@@ -212,7 +254,7 @@ class Bsb:
         „retained“ im Broker und niemand meldet sie je wieder ab. Die
         Reihenfolge ist deshalb: widerrufen, Liste ändern, anmelden.
         """
-        befehl = f"M{1 if senden else 0}!{ziel}"
+        befehl = mit_ziel(f"M{1 if senden else 0}", ziel)
         try:
             antwort = requests.get(self._pfad(befehl), timeout=max(self.zeitlimit, 60))
             antwort.raise_for_status()
@@ -253,7 +295,12 @@ class Bsb:
             raise BsbFehler("Noch keine Adresse für BSB-LAN eingetragen. "
                             "Sie steht unter „Einstellungen“.")
         url = self._pfad("JS")
-        nutzlast = {"Parameter": str(parameter), "Value": str(wert), "Type": str(typ)}
+        # Das Ziel gehört in ein eigenes Feld: „8326!1“ als Nummer verwirft
+        # BSB-LAN seit 5.1.18 als ungültige Zahl.
+        nummer, ziel = zerlegen(parameter)
+        nutzlast = {"Parameter": nummer, "Value": str(wert), "Type": str(typ)}
+        if ziel:
+            nutzlast["Destination"] = ziel
         try:
             antwort = requests.post(url, json=nutzlast, timeout=self.zeitlimit)
             antwort.raise_for_status()
@@ -280,11 +327,11 @@ class Bsb:
         # hier gemessen: gefragt 39, geschrieben 0. Früher stand an dieser
         # Stelle ein „nimm halt den ersten Eintrag“; das machte aus einer
         # Fehladressierung eine Erfolgsmeldung.
-        eintrag = ergebnis.get(str(parameter))
+        eintrag = ergebnis.get(nummer)
         if eintrag is None:
             for schluessel, teil in (ergebnis or {}).items():
                 try:
-                    if float(schluessel) == float(parameter):
+                    if float(schluessel) == float(nummer):
                         eintrag = teil
                         break
                 except (TypeError, ValueError):
@@ -298,6 +345,11 @@ class Bsb:
                     "nachsehen.", stoerung=True)
             raise BsbFehler(f"BSB-LAN hat auf das Stellen von Parameter "
                             f"{parameter} nicht geantwortet", stoerung=True)
+        if (ziel and isinstance(eintrag, dict)
+                and str(eintrag.get("destination", ziel)) != ziel):
+            raise BsbFehler(
+                f"Parameter {nummer} ging an Gerät {eintrag['destination']} statt "
+                f"an {ziel} – bitte in der Regelung nachsehen.", stoerung=True)
         status = eintrag.get("status") if isinstance(eintrag, dict) else None
         try:
             status = int(status)
