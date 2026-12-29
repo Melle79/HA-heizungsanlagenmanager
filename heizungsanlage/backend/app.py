@@ -172,6 +172,8 @@ def _erreichbarkeit_pruefen() -> None:
     felder = {"erreichbar": jetzt_erreichbar}
     if info:
         felder["info"] = info
+        if _publisher is not None:
+            _publisher.ziel_setzen(info.get("busdest"))
     store.merke_state(**felder)
 
     # Der zweite Zustand, der heute gefehlt hat: BSB-LAN kann antworten und
@@ -528,6 +530,8 @@ def discovery_aufbessern() -> list:
     """
     if _publisher is None or not _publisher.connected.is_set():
         return []
+    # Erst hier, damit die Oberfläche auch ohne paho-mqtt läuft.
+    from mqtt_publisher import nummer_der_anmeldung as mqtt_nummer
     config = store.load_config()
     namen = config.get("namen") or {}
     if config["einstellungen"].get("melder") != "bsblan":
@@ -543,8 +547,7 @@ def discovery_aufbessern() -> list:
             anmeldung = json.loads(roh)
         except (TypeError, ValueError):
             continue
-        kennung = str(anmeldung.get("unique_id") or "")
-        nr = kennung.split("-")[0]
+        nr = mqtt_nummer(anmeldung, _publisher.eigenes_ziel)
         if not nr:
             continue
         aendern = False
@@ -948,6 +951,7 @@ def _mqtt_starten() -> None:
         host, os.environ.get("MQTT_PORT", 1883), os.environ.get("MQTT_USER"),
         os.environ.get("MQTT_PASSWORD"), e["praefix"])
     _publisher.on_ready = _discovery_auffrischen
+    _publisher.ziel_setzen((store.load_state().get("info") or {}).get("busdest"))
     _publisher.start()
     _horchen_stellen()
 
@@ -1395,6 +1399,8 @@ def api_status():
         # Mit einer anderen Firmware kann auch die Parameterliste eine andere
         # sein – der gespeicherte Katalog merkt davon nichts.
         antwort["katalog_fassung"] = str(katalog.get("version") or "").split("-")[0]
+        antwort["katalog_ohne_ziele"] = (len(katalog.get("geraete") or []) > 1
+                                         and not katalog.get("ziele"))
         antwort["bsb"] = {
             "version": info.get("version"), "bus": info.get("bus"),
             "neueste": neueste,
@@ -1685,6 +1691,11 @@ def api_bsblan_einrichten():
         return jsonify({"fehler": str(err)}), 502
 
 
+def _ziele(nummern: list) -> list:
+    """Die Geräte, für die an- oder abzumelden ist – das eigene immer."""
+    return sorted({""} | {bsb_modul.zerlegen(nr)[1] for nr in nummern})
+
+
 def _bsblan_parameter_schreiben() -> dict:
     """Die Auswahl als Log-Parameterliste an BSB-LAN geben.
 
@@ -1701,27 +1712,31 @@ def _bsblan_parameter_schreiben() -> dict:
     if teil is None:
         raise bsb_modul.BsbFehler("Dieses BSB-LAN kennt keine Log-Parameterliste")
     liste = ",".join(nummern)
-    if str(teil["wert"]) != liste:
+    # Ein Ziel 0 behält BSB-LAN, zeigt es beim Auslesen aber nicht an.
+    erwartet = [nr.removesuffix("!0") for nr in nummern]
+    if str(teil["wert"]) != ",".join(erwartet):
         # Erst abmelden, was jetzt noch drinsteht: BSB-LAN widerruft nur, was
         # es gerade führt. Wer die Liste zuerst ändert, lässt für jeden
         # entfernten Parameter eine Entität zurück, die niemand mehr abmeldet –
         # sie steht „retained“ im Broker und in Home Assistant für immer.
         vorher = [t.strip() for t in str(teil["wert"] or "").split(",") if t.strip()]
-        entfallen = [nr for nr in vorher if nr not in nummern]
+        entfallen = [nr for nr in vorher if nr not in erwartet]
         if entfallen:
             _LOGGER.info("%d Parameter fallen weg – erst abmelden", len(entfallen))
-            client.discovery(False)
+            for ziel in _ziele(vorher):
+                client.discovery(False, ziel)
         client.konfiguration_schreiben(
             {teil["schluessel"]: {**teil["eintrag"], "value": liste}})
         # ... und die neue Liste anmelden.
-        client.discovery(True)
+        for ziel in _ziele(nummern):
+            client.discovery(True, ziel)
     _, danach = _bsblan_lesen()
     steht = [t.strip() for t in
              str(danach["logparameter"]["wert"] or "").split(",") if t.strip()]
     _LOGGER.info("BSB-LAN meldet jetzt %d von %d Parametern",
                  len(steht), len(nummern))
     return {"parameter": steht, "anzahl": len(steht),
-            "vollstaendig": steht == nummern}
+            "vollstaendig": steht == erwartet}
 
 
 @app.route("/api/bsblan/neustart", methods=["POST"])
@@ -1761,6 +1776,11 @@ def api_bsblan_uebernehmen():
     nummern = [t.strip() for t in
                str(nach_name.get("logparameter", {}).get("wert") or "").split(",")
                if t.strip()]
+    # Steht dort das eingestellte Gerät ausdrücklich dabei, ist es dasselbe
+    # wie ohne Zusatz – und nur so findet sich der Parameter im Katalog.
+    eigenes = (store.load_state().get("info") or {}).get("busdest")
+    nummern = [bsb_modul.mit_ziel(*bsb_modul.zerlegen(nr), eigenes)
+               for nr in nummern]
     katalog = store.load_katalog()
     neu = []
     for nr in nummern:
@@ -1791,8 +1811,11 @@ def api_katalog():
         "kategorien": katalog.get("kategorien") or {},
         "zeitprogramme": katalog_modul.zeitprogramme(katalog),
         "gruppen": katalog_modul.gruppen(katalog),
-        "programmwahl": katalog_modul.programmwahl(katalog),
-        "trinkwasserwahl": katalog_modul.trinkwasserwahl(katalog),
+        # Je Gerät am Bus: Jeder Regler wählt sein Programm selbst.
+        "programmwahl": {z: katalog_modul.programmwahl(katalog, z)
+                         for z in katalog_modul.ziele(katalog)},
+        "trinkwasserwahl": {z: katalog_modul.trinkwasserwahl(katalog, z)
+                            for z in katalog_modul.ziele(katalog)},
         "kacheln": kacheln_wirksam(),
         "kacheln_vorschlag": katalog_modul.kacheln(katalog),
         "anzahl": len(katalog.get("parameter") or {}),

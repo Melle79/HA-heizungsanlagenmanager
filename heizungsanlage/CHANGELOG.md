@@ -15,6 +15,17 @@ für die eine, auf der entwickelt wird.
   „nur lesen“ übersetzte Firmware. Für ältere Fassungen bleibt es beim Blick
   in die Konfiguration.
 - **Hinweis, wenn der Katalog aus einer anderen Firmware stammt.**
+- **BSB-LAN auf Englisch.** Übersichtskacheln, Legionellenaufheizung,
+  Programmwahl und Gruppen erkennen jetzt auch die englischen Namen. Dazu die
+  deutschen Namen der Standardregler („TWW Nennsollwert“, „TWW Freigabe“).
+- **Mehrere Regler am Bus.** Parameter anderer Geräte stehen als `8326!1` im
+  Katalog und werden beim richtigen Gerät gelesen, gestellt und angemeldet.
+  Gleiche Nummern zweier Regler überschreiben sich nicht mehr. Dafür den
+  Katalog einmal neu einlesen; bei baugleichen Reglern nennt BSB-LAN nur den
+  ersten. Meldet der Manager selbst, bekommen solche Entitäten eine neue
+  Kennung (`p8326_ziel1`).
+- **Behoben:** Die Freigabe der Zirkulationspumpe konnte als Programmwahl der
+  Heizung erscheinen.
 - **Behoben: „None“ galt als Messwert.** So meldet BSB-LAN unbelegte
   Parameter, wenn dort der Ersatzwert für Home Assistant eingestellt ist.
 - **Behoben: Bei MQTT-Art „json“ und „rich“ stand die ganze JSON-Klammer auf

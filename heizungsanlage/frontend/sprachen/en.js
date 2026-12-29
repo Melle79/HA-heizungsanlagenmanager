@@ -292,6 +292,8 @@ window.SPRACHEN.en = {
     "Off by default, for a reason: if you also adjust the system at the boiler's own panel, you see the old value for those few seconds. If everything goes through Home Assistant, that cannot happen.",
   "Parameterkatalog": "Parameter catalogue",
   "Noch kein Katalog eingelesen.": "No catalogue read yet.",
+  "An deinem Bus hängen mehrere Geräte. Einmal neu einlesen, dann ordnet der Katalog die Parameter dem richtigen zu.":
+    "There are several devices on your bus. Read the catalogue once more and it will assign each parameter to the right one.",
   "Der Katalog kommt aus BSB-LAN und enthält genau die Parameter, die deine Regelung kennt – also das, was in der angepassten Parameterliste steckt. Neu einlesen musst du ihn nur, wenn du die Firmware mit einer neuen Liste geflasht hast. Es dauert ein bis zwei Minuten, weil jede Kategorie einzeln über den Bus geht.":
     "The catalogue comes from BSB-LAN and holds exactly the parameters your controller knows – that is, what sits in the adapted parameter list. You only need to read it again after flashing firmware with a new list. It takes a minute or two, because every category goes over the bus on its own.",
   "Katalog neu einlesen": "Read the catalogue again",

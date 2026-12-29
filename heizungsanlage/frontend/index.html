@@ -1846,6 +1846,9 @@ function fensterSchreiben(fenster) {
 // Welches der drei Programme trägt diese Kategorie im Namen? „Zeitschalt-
 // programm 2“ → 2. Ohne Zahl (das Trinkwasserprogramm) gibt es nichts zu
 // vergleichen, dann sagt die Oberfläche dazu auch nichts.
+// „8326!1“ liegt beim Gerät mit der Adresse 1, ohne Zusatz beim eingestellten.
+const zielVon = (nr) => String(nr || '').split('!')[1] || '';
+const zpZiel = (z) => zielVon(((z || {}).tage || [])[0]);
 const programmNummer = (name) => (String(name || '').match(/(\d+)\s*$/) || [])[1] || null;
 
 // „Läuft das gerade?“ ist die Frage, die man vor einer Wochentabelle hat.
@@ -1857,8 +1860,9 @@ const programmNummer = (name) => (String(name || '').match(/(\d+)\s*$/) || [])[1
 function zpSchalter() {
   const name = (zeitprogramme[zpKat] || {}).name || '';
   const nummer = programmNummer(name);
+  const ziel = zpZiel(zeitprogramme[zpKat]);
   if (nummer) {
-    const pw = katalog.programmwahl || {};
+    const pw = (katalog.programmwahl || {})[ziel] || {};
     // „Betriebsart“ steht hier bewusst statt des Namens aus der
     // Parameterliste. Bei Weishaupt heißt Parameter 70 dort
     // „Brauchwassertemperatur-Reduziertsollwert“ – das ist schlicht falsch,
@@ -1866,8 +1870,8 @@ function zpSchalter() {
     // den falschen Namen in einer Rückfrage liest, klickt zu Recht nicht.
     return pw.nr ? {...pw, sollwert: pw.zu[nummer], titel: 'Betriebsart'} : null;
   }
-  if (/trink|warm/i.test(name)) {
-    const tw = katalog.trinkwasserwahl || {};
+  if (/trink|warm|tww|dhw|hot water/i.test(name)) {
+    const tw = (katalog.trinkwasserwahl || {})[ziel] || {};
     return tw.nr ? {...tw, sollwert: tw.programm, titel: 'Warmwasser-Betrieb'} : null;
   }
   return null;
@@ -1880,7 +1884,8 @@ function folgeSatz(pw, wert, text) {
   const nummer = Object.entries(pw.zu || {}).find(([, v]) => v === wert);
   if (nummer) {
     const kat = Object.entries(zeitprogramme)
-      .find(([, z]) => programmNummer(z.name) === nummer[0]);
+      .find(([, z]) => programmNummer(z.name) === nummer[0]
+                       && zpZiel(z) === zielVon(pw.nr));
     return kat ? `Danach gilt „${kat[1].name}“ für die Heizung.`
                : `Danach gilt Zeitprogramm ${nummer[0]}.`;
   }
@@ -2278,9 +2283,13 @@ async function statusLaden() {
   $('zustand-mqtt').textContent = status.mqtt ? 'MQTT verbunden' : 'kein MQTT';
   const jetzt = String((status.bsb || {}).version || '').split('-')[0];
   const damals = status.katalog_fassung;
-  $('katalog-alt').hidden = !(status.katalog_parameter && jetzt && damals && jetzt !== damals);
-  $('katalog-alt').textContent =
-    `Eingelesen mit BSB-LAN ${damals}, inzwischen läuft ${jetzt}. `
+  const ohneZiele = !!status.katalog_ohne_ziele;
+  $('katalog-alt').hidden = !(ohneZiele
+    || (status.katalog_parameter && jetzt && damals && jetzt !== damals));
+  $('katalog-alt').textContent = ohneZiele
+    ? 'An deinem Bus hängen mehrere Geräte. Einmal neu einlesen, dann ordnet '
+      + 'der Katalog die Parameter dem richtigen zu.'
+    : `Eingelesen mit BSB-LAN ${damals}, inzwischen läuft ${jetzt}. `
     + 'Fehlen Parameter, hilft neu einlesen.';
   uebersichtZeichnen();
   legLageZeigen();

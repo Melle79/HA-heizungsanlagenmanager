@@ -734,7 +734,7 @@ _alt_get, _alt_post = bsb.requests.get, bsb.requests.post
 def _get2(url, timeout=None):
     if url.endswith("/JL"):
         return JLAntwort()
-    if "/M" in url and "!" in url:
+    if url.rsplit("/", 1)[-1][:2] in ("M0", "M1"):
         GERAET["befehle"].append(url.rsplit("/", 1)[1])
         return JLAntwort()
     if url.rsplit("/", 1)[-1] in ("N", "NE"):
@@ -809,7 +809,7 @@ pruefe(GERAET["konfig"]["34"]["value"] == "50,72",
 # Die Reihenfolge ist keine Kosmetik: BSB-LAN widerruft nur, was es gerade
 # fuehrt. Erst die Liste zu aendern hiesse, die neuen Eintraege zu widerrufen
 # und fuer jeden entfernten Parameter eine Karteileiche zu hinterlassen.
-pruefe(GERAET["befehle"] == ["M0!0", "M1!0"],
+pruefe(GERAET["befehle"] == ["M0", "M1"],
        f"abmelden, aendern, anmelden - in dieser Reihenfolge ({GERAET['befehle']})")
 pruefe(antwort["vollstaendig"] is True, "und wird zurueckgelesen statt geglaubt")
 
@@ -1397,6 +1397,164 @@ m.fremde_discovery = {"a": '{"unique_id": "10198-1-2-3"}', "b": '{"unique_id": "
 m.discovery_entfernen("10198")
 pruefe(weg == [("a", "")] and "b" in m.fremde_discovery,
        "nur die alte Anmeldung wird zurueckgenommen")
+
+print("\n=== BSB-LAN auf Englisch ===")
+# Namen aus LANG_EN.h; "Maximum" und die Aufzaehlungen sind nachgebildet.
+def _kat(namen, **mehr):
+    return {"kategorien": {}, "parameter": {
+        nr: {"nr": nr, "name": n if isinstance(n, str) else n[0], "schreibbar": True,
+             "possibleValues": [] if isinstance(n, str) else
+             [{"enumValue": i, "desc": d} for i, d in enumerate(n[1])]}
+        for nr, n in namen.items()}, **mehr}
+EN = _kat({
+    "700": ("Operating mode", ["Protection", "Program 1", "Program 2", "Program 3"]),
+    "886": "Outside temperature at max heat demand",
+    "887": "Boiler setpoint at design outside temperature",
+    "1610": "DHW temperature nominal setpoint",
+    "1612": "DHW temperature reduced setpoint",
+    "1614": "DHW temperature nominal setpoint maximum",
+    "1620": ("DHW release", ["24h/day", "Time programs heating circuits", "Time program 4/DHW"]),
+    "1641": "Legionella function periodicity",
+    "1660": ("DHW circulating pump release", ["Time program 3", "DHW release", "Time program 4/DHW", "Time program 5"]),
+    "2210": "Boiler temp min limitation", "2212": "Boiler temp max limitation",
+    "6741": "Time flow temperature alarm heating circuit 2",
+    "7042": "Limit of burner starts since last service",
+    "7043": "Burner starts since last service",
+    "8310": "Boiler temp actual value", "8311": "Boiler temp setpoint",
+    "8330": "Operating hours 1. Level", "8331": "Startcount 1. Level",
+    "8700": "Outside temp sensor local", "8703": "Outside temp attenuated",
+    "8704": "Outside temp composite",
+    "8743": "Flow temp actual value heat circuit 1",
+    "8744": "Flow temperature setpoint H1",
+    "8830": "DHW temperature actual value top (B3)", "8831": "Dhw temp setpoint current"})
+soll_kacheln = {"Kessel": "8310", "Vorlauf": "8743", "Außen": "8700",
+                "Außen gedämpft": "8703", "Betriebsstunden": "8330",
+                "Brennerstarts": "8331", "Legionellen": "1641"}
+soll_tww = {"sollwert": "1610", "maximum": "1614", "istwert": "8830", "reduziert": "1612"}
+_kn = lambda k: {x["titel"]: x["nr"] for x in katalog.kacheln(k)}
+_tn = lambda k: {r: x["nr"] for r, x in katalog.trinkwasser_regelung(k).items()}
+pruefe(_kn(EN) == soll_kacheln, f"Kacheln: {_kn(EN)}")
+pruefe(_tn(EN) == soll_tww, f"Legionellenaufheizung: {_tn(EN)}")
+pw = katalog.programmwahl(EN)
+pruefe(pw.get("nr") == "700" and pw["zu"] == {"1": "1", "2": "2", "3": "3"}, "Programmwahl")
+tw = katalog.trinkwasserwahl(EN)
+pruefe(tw.get("nr") == "1620" and tw["programm"] == "2", "Trinkwasserwahl")
+pruefe(katalog.programmwahl(_kat({"1660": ("DHW circulating pump release",
+       ["Time program 3", "Time program 4/DHW", "Time program 5"])})) == {},
+       "die Pumpenfreigabe ist keine Programmwahl")
+# Dieselbe Anlage mit den deutschen Namen der Standardliste.
+DE = _kat({"886": "Norm Außentemperatur", "1610": "TWW Nennsollwert",
+           "1612": "TWW Reduziertsollwert", "1614": "TWW Nennsollwert Maximum",
+           "1615": "TWW Reduziertsollwert Minimum",
+           "1620": ("TWW Freigabe", ["24h/Tag", "Zeitprogramme Heizkreise", "Zeitprogramm 4/TWW"]),
+           "1641": "Legionellenfunktion Periodizität", "6741": "Vorlauftemperatur 2 Alarm",
+           "7042": "Brennerstarts Intervall", "7043": "Brennerstarts seit Wartung",
+           "8310": "Kesseltemperatur", "8330": "Betriebsstunden 1.Stufe",
+           "8331": "Startzähler 1.Stufe", "8700": "Außentemperatur",
+           "8703": "Außentemperatur gedämpft", "8743": "Vorlauftemperatur 1",
+           "8830": "Trinkwassertemperatur 1", "8831": "Trinkwassersollwert"})
+pruefe(_kn(DE) == soll_kacheln, f"Standardliste auf Deutsch: {_kn(DE)}")
+pruefe(_tn(DE) == soll_tww and katalog.trinkwasserwahl(DE).get("nr") == "1620",
+       "samt Trinkwasser")
+pruefe(store.vorschlag({"unit": "h", "name": "Hours run burner"})["state_class"]
+       == "total_increasing", "Betriebsstunden zaehlen auch auf Englisch hoch")
+
+print("\n=== Mehrere Regler am Bus ===")
+# Nachgebaut nach BSB_LAN.ino: Antworten tragen nur die Nummer, ein Parameter
+# ohne Zusatz erbt das Ziel des Vorgaengers, /JK sucht nur beim Ziel.
+BUS = {"0": {"8310": ("Kesseltemperatur", "60")},
+       "1": {"8310": ("Kesseltemperatur", "41"), "1610": ("TWW Nennsollwert", "50")}}
+rufe, gestellt = [], []
+def _bus_get(url, timeout=None):
+    pfad = url.rsplit("/", 1)[1]; rufe.append(pfad)
+    if pfad == "JI":
+        return Antwort({"version": "5.1.86", "bus": "LPB", "busdest": 0, "busdevices": [
+            {"dev_id": 0, "dev_fam": 50, "dev_var": 1}, {"dev_id": 1, "dev_fam": 90, "dev_var": 2}]})
+    if pfad == "JK=ALL":
+        return Antwort({"1": {"name": "Kessel", "dev_id": 0, "dev_fam": 50, "dev_var": 1},
+                        "2": {"name": "Kessel", "dev_id": 1, "dev_fam": 90, "dev_var": 2},
+                        "3": {"name": "Weg", "dev_id": 0, "dev_fam": 7, "dev_var": 7}})
+    befehl, _, rest = pfad.partition("=")
+    raus, ziel = {}, "0"
+    for stueck in rest.split(","):
+        nr, _, z = stueck.partition("!")
+        ziel = z or ziel
+        if befehl == "JK":
+            if {"1": "0", "2": "1"}.get(nr) == ziel:
+                raus = {n: {"name": x[0], "unit": "°C", "readwrite": 0} for n, x in BUS[ziel].items()}
+        elif nr in BUS[ziel]:
+            raus[nr] = {"name": BUS[ziel][nr][0], "value": BUS[ziel][nr][1], "error": 0}
+    return Antwort(raus)
+def _bus_post(url, json=None, timeout=None):
+    gestellt.append(json)
+    return Antwort({json["Parameter"]: {"status": 1, "destination": BUS_ANTWORT or int(json.get("Destination", 0))}})
+BUS_ANTWORT = 0
+_vor_get, _vor_post = bsb.requests.get, bsb.requests.post
+bsb.requests.get, bsb.requests.post = _bus_get, _bus_post
+_p, _pk = bsb.PAUSE_S, katalog.PAUSE_S
+bsb.PAUSE_S = katalog.PAUSE_S = 0
+k = katalog.aufbauen(client)
+bsb.PAUSE_S, katalog.PAUSE_S = _p, _pk
+pruefe(set(k["parameter"]) == {"8310", "8310!1", "1610!1"},
+       f"beide Regler stehen im Katalog: {sorted(k['parameter'])}")
+pruefe("JK=2!1" in rufe and "JK=3" in rufe, "gefragt wird beim richtigen Geraet")
+pruefe(_kn(k)["Kessel"] == "8310", "die Kachel nimmt das eingestellte Geraet")
+w = client.werte(["8310!1", "8310", "1610!1"])
+pruefe({n: x["value"] for n, x in w.items()} == {"8310!1": "41", "8310": "60", "1610!1": "50"},
+       "gleiche Nummern ueberschreiben sich nicht")
+client.setzen("1610!1", 55)
+pruefe(gestellt[-1] == {"Parameter": "1610", "Value": "55", "Type": "1", "Destination": "1"},
+       "gestellt wird mit eigenem Zielfeld")
+client.setzen("1610", 55)
+pruefe("Destination" not in gestellt[-1], "ohne Zusatz ohne Zielfeld")
+BUS_ANTWORT = 5
+try:
+    client.setzen("1610!1", 55); gemerkt = False
+except bsb.BsbFehler as err:
+    gemerkt = err.stoerung
+pruefe(gemerkt, "antwortet ein anderes Geraet, ist das ein Fehler")
+bsb.requests.get, bsb.requests.post = _vor_get, _vor_post
+
+# Zwei Regler, jeder mit eigenem Trinkwasser und eigener Programmwahl.
+def _bei(k, ziel):
+    return {f"{n}!{ziel}": dict(e, nr=f"{n}!{ziel}") for n, e in k["parameter"].items()}
+ZWEI = {"kategorien": {}, "parameter": {
+    "1610": EN["parameter"]["1610"], "8310": EN["parameter"]["8310"], **_bei(EN, 1)}}
+pruefe(_tn(ZWEI) == {r: n + "!1" for r, n in soll_tww.items()},
+       "die Aufheizung mischt keine Geraete")
+pruefe(katalog.programmwahl(ZWEI) == {} and katalog.programmwahl(ZWEI, "1")["nr"] == "700!1",
+       "jedes Geraet hat seine eigene Programmwahl")
+
+class _Post:
+    def __init__(self, topic, text): self.topic, self.payload = topic, text.encode()
+m = mp.Publisher("x", 1883, "", "")
+m._horcht_werte = "B/+/+/+/status"
+m._nachricht(None, None, _Post("B/0/5/8310/status", "60"))
+m._nachricht(None, None, _Post("B/1/5/8310/status", "41"))
+pruefe({n: x["wert"] for n, x in m.fremde_werte.items()} == {"8310": "60", "8310!1": "41"},
+       "MQTT haelt beide Regler auseinander")
+m.ziel_setzen(1)
+m._nachricht(None, None, _Post("B/1/5/8310/status", "41"))
+pruefe(set(m.fremde_werte) == {"8310"}, "auch wenn die 1 das eingestellte Geraet ist")
+pruefe(mp.nummer_der_anmeldung({"unique_id": "8310-90-2-3", "~": "B/1/5/8310"}, "0") == "8310!1"
+       and mp.nummer_der_anmeldung({"unique_id": "8310-90-2-3", "~": "B/1/5/8310"}, "1") == "8310",
+       "die Anmeldung nennt das Geraet im Thema")
+pruefe(len({m.schluessel({"nr": n}) for n in ("8326", "8326.1", "8326!1")}) == 3
+       and m.schluessel({"nr": "8326.1"}) == "p8326_1", "drei Nummern, drei Entitaeten")
+
+store.save_config({"einstellungen": dict(store.load_config()["einstellungen"], melder="bsblan"),
+                   "auswahl": store.validate_auswahl([{"nr": "50"}, {"nr": "8310!1"}])})
+_logp = [e for e in GERAET["konfig"].values() if e["parameter"] == 14][0]
+_logp["value"] = "50,72!2"
+GERAET["befehle"].clear()
+r = anwendung._bsblan_parameter_schreiben()
+pruefe(r["vollstaendig"] and GERAET["befehle"] == ["M0", "M0!2", "M1", "M1!1"],
+       f"ab- und angemeldet wird je Geraet: {GERAET['befehle']}")
+store.merke_state(info={"busdest": 1})
+_logp["value"] = "50!1,72!2"
+kunde.post("/api/bsblan/uebernehmen")
+pruefe([e["nr"] for e in store.load_config()["auswahl"]] == ["50", "72!2"],
+       "beim Uebernehmen faellt der Zusatz fuer das eigene Geraet weg")
 
 bsb.requests.get, bsb.requests.post = _alt_get, _alt_post
 store.save_config({"einstellungen": dict(store.standard_einstellungen(),

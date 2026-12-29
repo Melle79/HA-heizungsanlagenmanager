@@ -137,7 +137,9 @@ EINHEIT_KLASSE = {
 # als "total_increasing" gemeldet – dann baut Home Assistant von selbst eine
 # Langzeitstatistik daraus.
 ZAEHLER_WORTE = ("betriebsstunden", "starts", "laufzeit", "zähler", "menge",
-                 "verbrauch", "arbeit")
+                 "verbrauch", "arbeit",
+                 "operating hours", "hours run", "startcount", "start count",
+                 "runtime", "energy counter", "consumption")
 
 
 def vorschlag(eintrag: dict) -> dict:

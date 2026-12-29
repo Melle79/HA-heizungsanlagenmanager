@@ -30,6 +30,24 @@ _LOGGER = logging.getLogger(__name__)
 PAUSE_S = 0.5
 
 
+def _fremdes_ziel(kopf: dict, info: dict) -> str:
+    """Die Adresse des Geräts, dem eine Kategorie gehört – leer beim eigenen.
+
+    ``/JK=ALL`` führt die Kategorien aller Geräte am Bus. ``dev_id`` allein
+    genügt nicht: Es steht auch dann auf 0, wenn BSB-LAN gar kein passendes
+    Gerät gefunden hat, und bei baugleichen Reglern nennt es immer den ersten.
+    """
+    def art(geraet):
+        return geraet.get("dev_fam"), geraet.get("dev_var")
+
+    geraete = {str(g.get("dev_id")): g for g in info.get("busdevices") or []}
+    eigenes = geraete.get(str(info.get("busdest")))
+    fremd = geraete.get(str((kopf or {}).get("dev_id")))
+    if not eigenes or not fremd or art(fremd) != art(kopf) or art(fremd) == art(eigenes):
+        return ""
+    return str(fremd["dev_id"])
+
+
 def aufbauen(client: "bsb_modul.Bsb", fortschritt=None) -> dict:
     """Alle Kategorien durchgehen und einen flachen Katalog bauen.
 
@@ -44,7 +62,9 @@ def aufbauen(client: "bsb_modul.Bsb", fortschritt=None) -> dict:
     katalog = {"kategorien": {}, "parameter": {},
                "gebaut_am": time.strftime("%Y-%m-%dT%H:%M:%S"),
                "geraete": info.get("busdevices") or [],
-               "bus": info.get("bus"), "version": info.get("version")}
+               "bus": info.get("bus"), "version": info.get("version"),
+               # Dieser Katalog weiß, welches Gerät einen Parameter führt.
+               "ziele": True}
 
     gesamt = len(kategorien)
     for i, (kid, kopf) in enumerate(sorted(kategorien.items(),
@@ -52,8 +72,9 @@ def aufbauen(client: "bsb_modul.Bsb", fortschritt=None) -> dict:
         name = (kopf or {}).get("name") or f"Kategorie {kid}"
         if fortschritt:
             fortschritt(i + 1, gesamt, name)
+        ziel = _fremdes_ziel(kopf, info)
         try:
-            eintraege = client.kategorie(kid)
+            eintraege = client.kategorie(kid, ziel)
         except bsb_modul.BsbFehler as err:
             _LOGGER.warning("Kategorie %s (%s) übersprungen: %s", kid, name, err)
             eintraege = {}
@@ -62,6 +83,7 @@ def aufbauen(client: "bsb_modul.Bsb", fortschritt=None) -> dict:
         for nr, eintrag in (eintraege or {}).items():
             if not isinstance(eintrag, dict):
                 continue
+            nr = bsb_modul.mit_ziel(nr, ziel)
             nummern.append(nr)
             katalog["parameter"][nr] = {
                 "nr": nr,
@@ -212,16 +234,8 @@ def suchen(katalog: dict, text: str = "", nur_schreibbar: bool = False,
             if text not in heuhaufen:
                 continue
         raus.append(eintrag)
-    raus.sort(key=lambda e: float(e["nr"]) if _zahl(e["nr"]) else 1e9)
+    raus.sort(key=lambda e: _nummer(e["nr"]))
     return raus
-
-
-def _zahl(text) -> bool:
-    try:
-        float(text)
-        return True
-    except (TypeError, ValueError):
-        return False
 
 
 # ─────────────────────────────────────── Was die Anlage von selbst verrät ────
@@ -249,33 +263,62 @@ EIGENE_AB = 10000
 
 def _nummer(nr) -> float:
     try:
-        return float(nr)
+        return float(bsb_modul.zerlegen(nr)[0])
     except (TypeError, ValueError):
         return float("inf")
+
+
+def _ziel(eintrag: dict) -> str:
+    return bsb_modul.zerlegen(eintrag.get("nr"))[1]
+
+
+def _rang(eintrag: dict) -> tuple:
+    """Erst das eingestellte Gerät, dann die übrigen – je nach Nummer."""
+    ziel = _ziel(eintrag)
+    return (_nummer(ziel) if ziel else -1, _nummer(eintrag.get("nr")))
+
+
+def ziele(katalog: dict) -> list:
+    """Die Geräte, deren Parameter im Katalog stehen – das eigene ist „“."""
+    return sorted({_ziel(e) for e in (katalog.get("parameter") or {}).values()},
+                  key=lambda z: _nummer(z) if z else -1)
 
 # Die sechs Kacheln der Übersicht, gesucht über den Namen. ``weg`` hält
 # Nachbarn heraus, die sonst zuerst treffen würden – „Kesseltemperatur-
 # Sollwert“ ist nicht der Istwert, und „Aussentemperatur gedämpft“ nicht die
 # Außentemperatur.
+#
+# Die Namen kommen in der Sprache, in der BSB-LAN übersetzt wurde. Deutsch und
+# Englisch stehen nebeneinander, die englischen nach dessen LANG_EN.h. Achtung
+# bei kurzen Wörtern: „min“ steckt auch in „nominal“, daher das Leerzeichen.
 KACHEL_MUSTER = [
-    {"titel": "Kessel", "worte": ["kesseltemperatur"],
-     "weg": ["soll", "kaskade", "maximum", "minimum", "korrektur"]},
-    {"titel": "Vorlauf", "worte": ["vorlauftemperatur"],
-     "weg": ["soll", "kaskade", "maximum", "minimum", "korrektur"]},
-    {"titel": "Außen", "worte": ["aussentemperatur", "außentemperatur"],
+    {"titel": "Kessel", "worte": ["kesseltemperatur", "boiler temp"],
+     "weg": ["soll", "kaskade", "maximum", "minimum", "korrektur",
+             "setpoint", "cascade", " max", " min", "correction"]},
+    {"titel": "Vorlauf", "worte": ["vorlauftemperatur", "flow temp"],
+     "weg": ["soll", "kaskade", "maximum", "minimum", "korrektur", "alarm",
+             "setpoint", "cascade", " max", " min", "correction"]},
+    {"titel": "Außen", "worte": ["aussentemperatur", "außentemperatur",
+                                 "outside temp"],
      "weg": ["gedämpft", "gedaempft", "gemischt", "korrektur", "quelle",
-             "minimum", "maximum", "lieferant"]},
-    {"titel": "Außen gedämpft", "worte": ["gedämpft", "gedaempft"], "weg": []},
-    {"titel": "Betriebsstunden", "worte": ["betriebsstunden", "betriebszeit"],
-     "weg": ["wartung", "seit", "pumpe", "brenner stufe 2"]},
+             "minimum", "maximum", "lieferant", "norm aussen", "norm außen",
+             "attenuated", "damped", "composite", "correction", "source",
+             " max", " min", "design", "setpoint", "limit"]},
+    {"titel": "Außen gedämpft", "worte": ["gedämpft", "gedaempft",
+                                          "attenuated", "damped"], "weg": []},
+    {"titel": "Betriebsstunden", "worte": ["betriebsstunden", "betriebszeit",
+                                           "operating hours", "hours run"],
+     "weg": ["wartung", "seit", "pumpe", "brenner stufe 2",
+             "since", "service", "pump", "solar"]},
     {"titel": "Brennerstarts", "worte": ["starts", "startzähler",
-                                         "startzaehler"],
-     "weg": ["wartung", "seit", "stufe 2"]},
+                                         "startzaehler", "startcount",
+                                         "start count"],
+     "weg": ["wartung", "seit", "stufe 2", "intervall", "since", "service"]},
     # Kein Messwert, sondern eine Einstellung – und trotzdem eine Kachel wert:
     # Eine Legionellenschaltung, die stillschweigend auf „aus“ steht, merkt
     # man erst, wenn sie jemand sucht. Sie wird darum auch seltener abgefragt
     # als die Messwerte, siehe MINDESTTAKT im Dienst.
-    {"titel": "Legionellen", "worte": ["legionellen"], "weg": []},
+    {"titel": "Legionellen", "worte": ["legionellen", "legionella"], "weg": []},
 ]
 
 
@@ -284,20 +327,33 @@ KACHEL_MUSTER = [
 # fest – gesucht wird über die Namen, wie überall in diesem Katalog.
 TRINKWASSER_MUSTER = {
     "sollwert": {"worte": ["trinkwassertemperatur-nennsollwert",
-                           "warmwassertemperatur-nennsollwert"],
-                 "weg": ["maximum", "minimum", "reduziert", "frostschutz"]},
-    "maximum": {"worte": ["nennsollwertmaximum"], "weg": []},
+                           "warmwassertemperatur-nennsollwert",
+                           "tww nennsollwert", "tww-nennsollwert",
+                           "dhw temperature nominal setpoint",
+                           "dhw nominal setpoint"],
+                 "weg": ["maximum", "minimum", "reduziert", "frostschutz",
+                         " max", " min"]},
+    "maximum": {"worte": ["nennsollwertmaximum", "tww nennsollwert max",
+                          "tww-nennsollwert max",
+                          "dhw temperature nominal setpoint max",
+                          "dhw nominal setpoint max"], "weg": []},
     "istwert": {"worte": ["warmwassertemperatur-istwert",
                           "trinkwassertemperatur-istwert",
-                          "warmwassertemperatur istwert"],
-                "weg": ["2", "soll"]},
+                          "warmwassertemperatur istwert",
+                          "trinkwassertemperatur 1",
+                          "dhw temperature actual value",
+                          "dhw temp actual value", "dhw temperature 1"],
+                "weg": ["2", "soll", "setpoint", "bottom"]},
     # Der Reduziertsollwert gilt in der Absenkphase – und nur er. Wer nachts
     # aufheizen will, muss ihn mitheben, sonst hält die Regelung stur ihre
     # 40 Grad, ganz gleich, was im Nennsollwert steht.
     "reduziert": {"worte": ["trinkwassertemperatur-reduziertsollwert",
                             "warmwassertemperatur-reduziertsollwert",
-                            "warmwassertemperatur reduziertsollwert"],
-                  "weg": []},
+                            "warmwassertemperatur reduziertsollwert",
+                            "tww reduziertsollwert", "tww-reduziertsollwert",
+                            "dhw temperature reduced setpoint",
+                            "dhw reduced setpoint"],
+                  "weg": ["minimum", "maximum", " min", " max"]},
 }
 
 
@@ -308,9 +364,27 @@ def trinkwasser_regelung(katalog: dict) -> dict:
     wüsste nicht, wann sie fertig ist, und eine ohne Obergrenze käme nicht
     über sie hinaus. Der Reduziertsollwert ist die Ausnahme – ohne ihn heizt
     eine Anlage auch auf, nur eben nicht in der Absenkphase.
+
+    Alle vier müssen vom selben Gerät stammen – den Sollwert des einen Reglers
+    zu heben und auf den Fühler des anderen zu warten, ginge nie zu Ende. Es
+    gilt das erste Gerät, das die drei nötigen führt.
     """
-    parameter = list((katalog.get("parameter") or {}).values())
-    parameter.sort(key=lambda e: _nummer(e.get("nr")))
+    erste = {}
+    for ziel in ziele(katalog):
+        gefunden = _trinkwasser_bei(katalog, ziel)
+        if all(rolle in gefunden for rolle in ("sollwert", "maximum", "istwert")):
+            return gefunden
+        erste = erste or gefunden
+    return erste
+
+
+def _trinkwasser_bei(katalog: dict, ziel: str) -> dict:
+    parameter = [e for e in (katalog.get("parameter") or {}).values()
+                 if _ziel(e) == ziel
+                 # Die PPS-Emulation spiegelt nur, sie misst nichts.
+                 and (katalog.get("bus") == "PPS"
+                      or not 15000 <= _nummer(e.get("nr")) < 16000)]
+    parameter.sort(key=_rang)
     raus = {}
     for rolle, muster in TRINKWASSER_MUSTER.items():
         for eintrag in parameter:
@@ -360,7 +434,7 @@ def kacheln(katalog: dict) -> list:
     eine, die Zahlen einer fremden Anlage anzeigt.
     """
     parameter = list((katalog.get("parameter") or {}).values())
-    parameter.sort(key=lambda e: _nummer(e.get("nr")))
+    parameter.sort(key=_rang)
     raus = []
     for muster in KACHEL_MUSTER:
         for eintrag in parameter:
@@ -397,25 +471,28 @@ GRUPPEN = [
                                          "schaltzeiten", "time program"]},
     {"titel": "Heizen", "worte": ["heizkreis", "raumführung", "raumfuehrung",
                                   "einstellwerte", "betriebsart", "urlaub",
-                                  "ferien", "kennlinie", "heating circuit"]},
+                                  "ferien", "kennlinie", "heating circuit",
+                                  "holiday", "operating mode"]},
     {"titel": "Trinkwasser", "worte": ["trinkwasser", "warmwasser", "tww",
                                        "legionell", "dhw", "hot water"]},
     {"titel": "Wärmeerzeuger", "worte": ["kessel", "brenner", "feuerung",
                                          "kaskade", "abgas", "solar",
                                          "wärmepumpe", "waermepumpe",
                                          "zusatzerzeuger", "erzeuger",
-                                         "boiler", "burner"]},
+                                         "boiler", "burner", "cascade",
+                                         "heat pump", "heat source"]},
     {"titel": "Speicher", "worte": ["puffer", "speicher", "schwimmbad",
-                                    "buffer", "storage"]},
+                                    "buffer", "storage",
+                                    "swimming pool"]},
     {"titel": "Wartung & Diagnose", "worte": ["status", "fehler", "wartung",
-                                              "service", "diagnose", "test",
+                                              "service", "diagnos", "test",
                                               "störung", "stoerung", "error",
                                               "maintenance"]},
     {"titel": "Anlage & Konfiguration", "worte": ["anlage", "konfiguration",
                                                   "option", "uhrzeit", "datum",
                                                   "bedien", "lpb", "eingang",
                                                   "ausgang", "system", "time",
-                                                  "config"]},
+                                                  "config", "general"]},
 ]
 
 # Alles ab hier gehört BSB-LAN selbst und nicht der Regelung: eigene
@@ -478,21 +555,22 @@ def gruppen(katalog: dict) -> list:
 # „Brauchwassertemperatur-Reduziertsollwert“ – das ist schlicht falsch, die
 # Auswahlwerte verraten die Wahrheit.
 
-_PROGRAMM = re.compile(r"programm\s*(\d+)", re.I)
+_PROGRAMM = re.compile(r"program(?:me|m)?\s*(\d+)", re.I)
 
 
-def programmwahl(katalog: dict) -> dict:
+def programmwahl(katalog: dict, ziel: str = "") -> dict:
     """Der Parameter, der bestimmt, welches Zeitprogramm läuft.
 
     Ergebnis ``{"nr": "70", "name": …, "zu": {"1": "3", "2": "2", "3": "1"}}``
     – von der Programmnummer auf den Wert, den der Parameter dafür annimmt.
     Findet sich nichts, kommt ein leeres Verzeichnis zurück: Dann sagt die
-    Oberfläche nichts, statt etwas zu behaupten.
+    Oberfläche nichts, statt etwas zu behaupten. Jedes Gerät am Bus hat seine
+    eigene Wahl; ``ziel`` sagt, um welches es geht.
     """
     beste = None
     for eintrag in sorted((katalog.get("parameter") or {}).values(),
                           key=lambda e: _nummer(e.get("nr"))):
-        if _nummer(eintrag.get("nr")) >= EIGENE_AB:
+        if _nummer(eintrag.get("nr")) >= EIGENE_AB or _ziel(eintrag) != ziel:
             continue
         zu = {}
         for wert in eintrag.get("possibleValues") or []:
@@ -500,8 +578,9 @@ def programmwahl(katalog: dict) -> dict:
             if treffer:
                 zu.setdefault(treffer.group(1), str(wert.get("enumValue")))
         # Eine einzelne Erwähnung ist Zufall – „Warmwasserprogramm“ etwa.
-        # Erst mehrere nummerierte Programme sind eine Wahl.
-        if len(zu) >= 2:
+        # Erst mehrere nummerierte Programme sind eine Wahl. Und das erste muss
+        # dabei sein: „Zeitprogramm 3, 4/TWW, 5“ ist die Freigabe einer Pumpe.
+        if len(zu) >= 2 and "1" in zu:
             beste = {"nr": str(eintrag.get("nr")),
                      "name": eintrag.get("name") or "",
                      "schreibbar": bool(eintrag.get("schreibbar")),
@@ -525,17 +604,25 @@ def programmwahl(katalog: dict) -> dict:
 # „Warmwasserprogramm“ – sie schaltet aber die Pumpe, nicht das Programm. Der
 # Unterschied steckt im Namen des Parameters selbst, nicht in seinen Werten.
 
-_TWW_WERT = re.compile(r"(warm|trink)wasser.?programm", re.I)
-_TWW_NAME = re.compile(r"mode|modus|betriebsart|programm", re.I)
+#
+# Standardregler führen dasselbe als „TWW Freigabe“ mit „Zeitprogramm 4/TWW“,
+# auf Englisch „DHW release“ mit „Time program 4/DHW“.
+
+_TWW_WERT = re.compile(r"(warm|trink)wasser.?programm|(dhw|hot water).?program"
+                       r"|programm?e?\s*4\s*/\s*(tww|dhw)", re.I)
+_TWW_NAME = re.compile(r"mode|modus|betriebsart|program"
+                       r"|(tww|trinkwasser|dhw).*(freigabe|release)", re.I)
+_TWW_PUMPE = re.compile(r"zirkul|circul|pump", re.I)
 
 
-def trinkwasserwahl(katalog: dict) -> dict:
+def trinkwasserwahl(katalog: dict, ziel: str = "") -> dict:
     """Der Parameter, der bestimmt, ob das Trinkwasserprogramm gilt."""
     for eintrag in sorted((katalog.get("parameter") or {}).values(),
                           key=lambda e: _nummer(e.get("nr"))):
-        if _nummer(eintrag.get("nr")) >= EIGENE_AB:
+        if _nummer(eintrag.get("nr")) >= EIGENE_AB or _ziel(eintrag) != ziel:
             continue
-        if not _TWW_NAME.search(str(eintrag.get("name") or "")):
+        name = str(eintrag.get("name") or "")
+        if not _TWW_NAME.search(name) or _TWW_PUMPE.search(name):
             continue
         treffer = ""
         for wert in eintrag.get("possibleValues") or []:
