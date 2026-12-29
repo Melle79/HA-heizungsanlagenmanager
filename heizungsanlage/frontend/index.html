@@ -592,6 +592,7 @@
   <div class="tafel">
     <h2>Parameterkatalog</h2>
     <div class="notiz" id="katalog-stand"></div>
+    <div class="notiz" id="katalog-alt" hidden></div>
     <div class="notiz">Der Katalog kommt aus BSB-LAN und enthält genau die
       Parameter, die deine Regelung kennt – also das, was in der angepassten
       Parameterliste steckt. Neu einlesen musst du ihn nur, wenn du die
@@ -1436,11 +1437,14 @@ $('btn-speichern-auswahl').onclick = async () => {
 // „error 7“ heißt, die Regelung kennt die Größe nicht (ein Vorlauffühler, den
 // die Anlage nicht hat); „---“ heißt, der Parameter ist da, die Klemme leer.
 // Beides als Zahl zu behandeln wäre falsch, beides als Fehler zu zeigen auch.
+// „None“ ist dasselbe wie „---“: BSB-LAN schickt es, wenn dort der Ersatzwert
+// für Home Assistant eingestellt ist.
+const UNBELEGT = new Set(['---', 'None']);
 function ohneWert(w) {
   if (!w) return true;
   if (w.error) return true;
   const v = w.value;
-  return v === null || v === undefined || v === '' || String(v).trim() === '---';
+  return v === null || v === undefined || v === '' || UNBELEGT.has(String(v).trim());
 }
 // Was „---“ bedeutet, hängt daran, wer den Wert füllt. Bei einem gelesenen
 // Messwert heißt es: da hängt kein Fühler. Bei einer Ferienperiode heißt es:
@@ -1450,7 +1454,7 @@ function wertErklaerung(w, p) {
   if (!w) return 'noch nicht gelesen';
   if (w.error === 7) return 'liefert diese Anlage nicht';
   if (w.error) return 'Regelung meldet Fehler ' + w.error;
-  if (String(w.value).trim() !== '---') return '';
+  if (!UNBELEGT.has(String(w.value).trim())) return '';
   // Ohne zu wissen, was für ein Parameter das ist, bleibt es bei der
   // neutralen Auskunft. Lieber wenig sagen als etwas Falsches.
   if (!p || (p.dataType_name === undefined && p.schreibbar === undefined)) {
@@ -2247,6 +2251,7 @@ async function katalogLauf() {
   } else {
     $('katalog-fortschritt').textContent = lauf.fehler || '';
     await katalogLaden();
+    await statusLaden();
   }
 }
 
@@ -2271,6 +2276,12 @@ async function statusLaden() {
   }
   $('punkt-mqtt').className = 'punkt' + (status.mqtt ? ' ok' : '');
   $('zustand-mqtt').textContent = status.mqtt ? 'MQTT verbunden' : 'kein MQTT';
+  const jetzt = String((status.bsb || {}).version || '').split('-')[0];
+  const damals = status.katalog_fassung;
+  $('katalog-alt').hidden = !(status.katalog_parameter && jetzt && damals && jetzt !== damals);
+  $('katalog-alt').textContent =
+    `Eingelesen mit BSB-LAN ${damals}, inzwischen läuft ${jetzt}. `
+    + 'Fehlen Parameter, hilft neu einlesen.';
   uebersichtZeichnen();
   legLageZeigen();
   if ($('uebersicht') && $('uebersicht').classList.contains('an')) protokollZeichnen();

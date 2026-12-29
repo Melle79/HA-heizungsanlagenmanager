@@ -128,8 +128,7 @@ def nachtragen(client, katalog: dict) -> list:
     dazu = []
     for nr in offen:
         eintrag = roh.get(nr) or {}
-        wert = str(eintrag.get("value") or "").strip()
-        if eintrag.get("error") or not wert or wert == "---":
+        if eintrag.get("error") or bsb_modul.ist_leer(eintrag.get("value")):
             continue                       # kennt diese Anlage nicht
         kat_name = NACHTRAG[nr]
         kid = _kategorie_fuer(katalog, kat_name, nr)
@@ -156,6 +155,24 @@ def nachtragen(client, katalog: dict) -> list:
     if dazu:
         _LOGGER.info("Nachgetragen, weil /JK sie nicht führt: %s", ", ".join(dazu))
     return dazu
+
+
+# BSB-LAN 5.1.83 hat fünf allgemeine Parameter verschoben, um Platz für
+# selbst angelegte zu schaffen: Leistung, Fehlercode, dessen Rang, die
+# ausführliche Fehlerauskunft und die Wartungsmeldung.
+UMZUG_AB = "5.1.83"
+UMZUG = {"10195": "10895", "10196": "10896", "10197": "10897",
+         "10198": "10898", "10199": "10899"}
+
+
+def umziehen(katalog: dict, zu: dict) -> None:
+    """Parameter im gespeicherten Katalog unter ihrer neuen Nummer führen."""
+    parameter = katalog.get("parameter") or {}
+    for alt, neu in zu.items():
+        if alt in parameter:
+            parameter[neu] = {**parameter.pop(alt), "nr": neu}
+    for kopf in (katalog.get("kategorien") or {}).values():
+        kopf["parameter"] = [zu.get(nr, nr) for nr in kopf.get("parameter") or []]
 
 
 def _kategorie_fuer(katalog: dict, name: str, nr: str = "") -> str:

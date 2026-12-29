@@ -1312,6 +1312,92 @@ ohne = kunde.put("/api/einstellungen", json=dict(
 pruefe(GERAET["konfig"]["41"]["value"] == "UNBERUEHRT" and "bsblan" not in ohne,
        "als eigener Melder schreibt das Speichern nichts ins Geraet")
 
+print("\n=== BSB-LAN 5.1.22 bis 5.1.86 ===")
+import mqtt_publisher as mp
+
+# Seit 5.1.64 rechnet /JI richtig; davor gilt die Ebene aus der Konfiguration.
+_info_alt = bsb.Bsb.info
+def _als(fassung, schreibbar):
+    bsb.Bsb.info = lambda self: {"version": fassung, "buswritable": schreibbar}
+    anwendung._schreib_stand.update({"zeit": 0.0, "frei": None})
+GERAET["konfig"]["4"] = {"parameter": 33, "name": "Schreibzugriff (Ebene)",
+                         "value": "2"}
+_als("5.1.63-20261215", 0)
+pruefe(anwendung.bsblan_schreibt() is True, "5.1.63: die Ebene zaehlt, nicht /JI")
+_als("5.1.64-20261215", 0)
+pruefe(anwendung.bsblan_schreibt() is False,
+       "5.1.64: fest auf nur lesen uebersetzt heisst gesperrt, trotz Ebene 2")
+GERAET["konfig"]["4"]["value"] = "0"
+_als("5.1.86-20261228", 1)
+pruefe(anwendung.bsblan_schreibt() is True, "5.1.86: am PPS-Bus zaehlt /JI")
+bsb.Bsb.info = _info_alt
+anwendung._schreib_stand.update({"zeit": 0.0, "frei": None})
+
+for roh, soll in (("76.5", "76.5"), ("1 - Automatik", "1 - Automatik"),
+                  ('{"BSB-LAN":{"status":{"8326!0":"77.9"}}}', "77.9"),
+                  ('{"X":{"device":0,"parameter":700,"value":"1",'
+                   '"desc":"Automatik","unit":"","error":0}}', "1 - Automatik"),
+                  ('{"X":{"parameter":8326,"value":"74.2","desc":""}}', "74.2"),
+                  ('{kaputt', "{kaputt"), ('{}', "{}"), ('{"a":1}', '{"a":1}')):
+    pruefe(mp.wert_aus_nachricht(roh) == soll, f"MQTT {roh[:34]} -> {soll}")
+pruefe(mp.ohne_wert({"value": "None", "error": 0}), "None ist kein Messwert")
+pruefe(not mp.ohne_wert({"value": "0", "error": 0}), "eine Null schon")
+pruefe(anwendung.BSBLAN_EINHEITEN["keine"] == "255", "Einheiten keine = 255")
+
+# 5.1.83 hat 10195-10199 verschoben.
+def _umzug_stand(fassung, katalog_fassung="5.1.21-2026"):
+    store.save_katalog({"version": katalog_fassung, "kategorien": {
+        "200": {"name": "Eigene", "parameter": ["10198", "10100"]}},
+        "parameter": {"10198": {"nr": "10198", "name": "Fehler"},
+                      "10100": {"nr": "10100", "name": "Eigener"}}})
+    store.save_config({"einstellungen": dict(store.load_config()["einstellungen"],
+                                             melder="addon"),
+                       "auswahl": store.validate_auswahl(
+                           [{"nr": "10198", "takt_s": 60}, {"nr": "10100"}]),
+                       "namen": {"10198": "Stoerung"},
+                       "kacheln": [{"nr": "10198", "titel": "F"}]})
+    store.merke_state(info={"version": fassung}, umzug_geprueft="")
+_werte_alt = bsb.Bsb.werte
+NEUE = {"10898": {"name": "Fehler", "value": "0", "error": 0}}
+bsb.Bsb.werte = lambda self, nummern: NEUE
+nummern = lambda: [e["nr"] for e in store.load_config()["auswahl"]]
+
+_umzug_stand("5.1.82")
+pruefe(anwendung.nummern_nachziehen() == {} and nummern() == ["10198", "10100"],
+       "5.1.82: alles bleibt")
+_umzug_stand("5.1.86", "5.1.86")
+pruefe(anwendung.nummern_nachziehen() == {},
+       "ein neuer Katalog meint mit 10198 den eigenen Parameter - bleibt")
+_umzug_stand("5.1.86")
+NEUE = {}
+pruefe(anwendung.nummern_nachziehen() == {} and not store.load_state()["umzug_geprueft"],
+       "ein Aussetzer wird spaeter wiederholt")
+NEUE = {"10898": {"name": "Etwas anderes"}}
+pruefe(anwendung.nummern_nachziehen() == {} and nummern() == ["10198", "10100"],
+       "ein fremder Parameter unter der neuen Nummer: nichts anfassen")
+_umzug_stand("5.1.86")
+NEUE = {"10898": {"name": "Fehler"}}
+pruefe(anwendung.nummern_nachziehen() == {"10198": "10898"}, "5.1.86: umgezogen")
+c = store.load_config()
+pruefe(nummern() == ["10898", "10100"] and c["auswahl"][0]["takt_s"] == 60
+       and c["namen"] == {"10898": "Stoerung"} and c["kacheln"][0]["nr"] == "10898",
+       "Auswahl samt Takt, Name und Kachel ziehen mit")
+k = store.load_katalog()
+pruefe("10898" in k["parameter"] and "10198" not in k["parameter"]
+       and k["kategorien"]["200"]["parameter"] == ["10898", "10100"],
+       "und der Katalog kennt die neue Nummer")
+pruefe(anwendung.nummern_nachziehen() == {}, "beim zweiten Mal ist nichts zu tun")
+bsb.Bsb.werte = _werte_alt
+
+m = mp.Publisher("x", 1883, "", "")
+weg = []
+m._publish = lambda topic, text: weg.append((topic, text))
+m.fremde_discovery = {"a": '{"unique_id": "10198-1-2-3"}', "b": '{"unique_id": "101-1-2-3"}',
+                      "c": ""}
+m.discovery_entfernen("10198")
+pruefe(weg == [("a", "")] and "b" in m.fremde_discovery,
+       "nur die alte Anmeldung wird zurueckgenommen")
+
 bsb.requests.get, bsb.requests.post = _alt_get, _alt_post
 store.save_config({"einstellungen": dict(store.standard_einstellungen(),
                                          bsb_url="http://kessel.test"),

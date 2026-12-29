@@ -41,6 +41,16 @@ BUENDEL = 12
 PAUSE_S = 0.4
 
 
+def ist_leer(wert) -> bool:
+    """Steht in diesem Wert nichts?
+
+    „---“ ist die Vorgabe der Firmware. Wer BSB-LAN für Home Assistant
+    einrichtet, stellt ``replaceDisabled`` aber auf „None“ – das empfiehlt
+    dessen Handbuch –, und dann kommt das Wort über HTTP wie über MQTT.
+    """
+    return wert is None or str(wert).strip() in ("", "---", "--", "None")
+
+
 class BsbFehler(RuntimeError):
     """Etwas ging schief – verbunden mit einem Satz, den man anzeigen kann.
 

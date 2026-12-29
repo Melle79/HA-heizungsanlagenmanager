@@ -383,6 +383,8 @@ window.SPRACHEN.en = {
    "$1 queries per minute · roughly $2 % bus time"],
   [/^BSB-LAN ([\d.]+)$/, "BSB-LAN $1"],
   [/^([\d.]+) verfügbar$/, "$1 available"],
+  [/^Eingelesen mit BSB-LAN ([\d.]+), inzwischen läuft ([\d.]+)\. Fehlen Parameter, hilft neu einlesen\.$/,
+    "Read with BSB-LAN $1, now running $2. If parameters are missing, read it again."],
   [/^(\d+) Parameter$/, "$1 parameters"],
   [/^(\d+) Parameter · (\d+) ausgewählt$/, "$1 parameters · $2 selected"],
   [/^(\d+) Eintrag\(e\) entfernt$/, "$1 entr(ies) removed"],

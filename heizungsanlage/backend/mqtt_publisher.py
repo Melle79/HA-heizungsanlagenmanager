@@ -21,6 +21,8 @@ import time
 
 import paho.mqtt.client as mqtt
 
+from bsb import ist_leer
+
 _LOGGER = logging.getLogger(__name__)
 
 DISCOVERY_PREFIX = "homeassistant"
@@ -61,8 +63,33 @@ def ohne_wert(gelesen: dict) -> bool:
         return True
     if gelesen.get("error"):
         return True
-    wert = gelesen.get("value")
-    return wert in (None, "") or str(wert).strip() in ("---", "--")
+    return ist_leer(gelesen.get("value"))
+
+
+def wert_aus_nachricht(text: str) -> str:
+    """Den Wert aus einer Meldung von BSB-LAN holen – in jeder MQTT-Art.
+
+    „einfach“ schickt den blanken Wert, „json“ und „rich“ verpacken ihn::
+
+        {"BSB-LAN": {"status": {"8326!0": "77.9"}}}
+        {"BSB-LAN": {"parameter": 8326, "value": "1", "desc": "Automatik", …}}
+
+    Unverpackt stünde sonst die ganze Klammer auf der Übersicht. Was sich
+    nicht als eine dieser beiden Formen lesen lässt, bleibt, wie es ist.
+    """
+    text = text.strip()
+    if not text.startswith("{"):
+        return text
+    try:
+        inhalt = next(iter(json.loads(text).values()))
+        if "status" in inhalt:
+            return str(next(iter(inhalt["status"].values()))).strip()
+        wert = str(inhalt["value"]).strip()
+    except (ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return text
+    # Aufzählungen kommen bei „einfach“ als „1 - Automatik“ – hier ebenso.
+    klartext = str(inhalt.get("desc") or "").strip()
+    return f"{wert} - {klartext}" if klartext else wert
 
 
 def _anschrift() -> dict:
@@ -195,6 +222,17 @@ class Publisher:
         self._publish(topic, json.dumps(anmeldung, ensure_ascii=False))
         self.fremde_discovery[topic] = json.dumps(anmeldung, ensure_ascii=False)
 
+    def discovery_entfernen(self, nr: str) -> None:
+        """Eine Anmeldung von BSB-LAN zurücknehmen, die es selbst nicht mehr kennt."""
+        for topic, roh in list(self.fremde_discovery.items()):
+            try:
+                kennung = str(json.loads(roh).get("unique_id") or "")
+            except (ValueError, AttributeError):
+                continue
+            if kennung.split("-")[0] == str(nr):
+                self._publish(topic, "")
+                self.fremde_discovery.pop(topic, None)
+
     def _nachricht(self, client, userdata, nachricht):
         if self._horcht_discovery and nachricht.topic.endswith("/config"):
             self.fremde_discovery[nachricht.topic] = nachricht.payload.decode(
@@ -213,7 +251,7 @@ class Publisher:
         if len(teile) < 5 or teile[-1] != "status":
             return
         nr = teile[-2]
-        wert = nachricht.payload.decode("utf-8", "replace").strip()
+        wert = wert_aus_nachricht(nachricht.payload.decode("utf-8", "replace"))
         self.fremde_werte[nr] = {"wert": wert, "zeit": time.time()}
         if self.auf_wert:
             self.auf_wert(nr, wert)
