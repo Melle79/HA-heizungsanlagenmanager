@@ -179,22 +179,69 @@ def nachtragen(client, katalog: dict) -> list:
     return dazu
 
 
-# BSB-LAN 5.1.83 hat fünf allgemeine Parameter verschoben, um Platz für
-# selbst angelegte zu schaffen: Leistung, Fehlercode, dessen Rang, die
-# ausführliche Fehlerauskunft und die Wartungsmeldung.
-UMZUG_AB = "5.1.83"
-UMZUG = {"10195": "10895", "10196": "10896", "10197": "10897",
-         "10198": "10898", "10199": "10899"}
+# BSB-LAN hat fünf allgemeine Parameter zweimal verschoben: Leistung,
+# Fehlercode, dessen Rang, die ausführliche Fehlerauskunft und die
+# Wartungsmeldung. 5.1.83 machte Platz für selbst angelegte, 5.1.89 für zehn
+# weitere allgemeine – und belegte dabei 10895 bis 10899 neu: 10898 ist seither
+# der Rang einer Wartungsmeldung und kein Fehlercode mehr.
+# Je Umzug: ab welcher Fassung, und wo die fünf seither stehen.
+UMZUEGE = (
+    ("", ("10195", "10196", "10197", "10198", "10199")),
+    ("5.1.83", ("10895", "10896", "10897", "10898", "10899")),
+    ("5.1.89", ("10885", "10886", "10887", "10888", "10894")),
+)
+
+# 5.1.89 hat zwei davon zugleich umbenannt. Ohne diese Liste sähe es so aus,
+# als stünde unter der neuen Nummer etwas anderes.
+UMBENANNT = {
+    "10885": {"Status EE: Leistung", "Status EE: Output", "Statut EE : puissance"},
+    "10887": {"Priorität", "Priority", "Priorité"},
+}
 
 
-def umziehen(katalog: dict, zu: dict) -> None:
-    """Parameter im gespeicherten Katalog unter ihrer neuen Nummer führen."""
+def umzug(fassung: str, katalog_fassung: str, aelter) -> dict:
+    """Welche alten Nummern unter ``fassung`` wo stehen – {alt: neu}.
+
+    ``katalog_fassung`` sagt, was eine Nummer im Katalog meint: Ein Katalog ab
+    5.1.89 führt unter 10898 schon den neuen Parameter, da ist nichts zu tun.
+    Ein nachgezogener Katalog behält seine alte Fassung, darum zählen für ihn
+    auch die Nummern der Zwischenstufe.
+    """
+    erreicht = [i for i, (ab, _) in enumerate(UMZUEGE)
+                if not ab or not aelter(fassung, ab)]
+    ziel = erreicht[-1]
+    zu = {}
+    for i in range(ziel):
+        if aelter(katalog_fassung, UMZUEGE[i + 1][0]):
+            zu.update(zip(UMZUEGE[i][1], UMZUEGE[ziel][1]))
+    return zu
+
+
+def dasselbe(neu: str, alter_name: str, neuer_name: str) -> bool:
+    """Antwortet unter der neuen Nummer der Parameter, der gemeint war?"""
+    return bool(neuer_name) and (neuer_name == alter_name
+                                 or neuer_name in UMBENANNT.get(neu, ()))
+
+
+def umziehen(katalog: dict, zu: dict, antwort: dict) -> None:
+    """Parameter im gespeicherten Katalog unter ihrer neuen Nummer führen.
+
+    Name, Einheit und Datentyp kommen aus der Antwort: Die Leistung ist seit
+    5.1.89 eine Zahl in Prozent und vorher eine ohne Einheit.
+    """
     parameter = katalog.get("parameter") or {}
     for alt, neu in zu.items():
         if alt in parameter:
-            parameter[neu] = {**parameter.pop(alt), "nr": neu}
+            eintrag = {**parameter.pop(alt), "nr": neu}
+            for feld in ("name", "unit", "dataType_name"):
+                if (antwort.get(neu) or {}).get(feld):
+                    eintrag[feld] = antwort[neu][feld]
+            eintrag.update(store.vorschlag(eintrag))
+            parameter[neu] = eintrag
     for kopf in (katalog.get("kategorien") or {}).values():
-        kopf["parameter"] = [zu.get(nr, nr) for nr in kopf.get("parameter") or []]
+        # Steht die neue Nummer schon da, bleibt es bei einer.
+        kopf["parameter"] = list(dict.fromkeys(
+            zu.get(nr, nr) for nr in kopf.get("parameter") or []))
 
 
 def _kategorie_fuer(katalog: dict, name: str, nr: str = "") -> str:
