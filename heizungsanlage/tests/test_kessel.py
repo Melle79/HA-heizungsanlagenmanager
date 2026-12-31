@@ -1387,6 +1387,65 @@ pruefe("10898" in k["parameter"] and "10198" not in k["parameter"]
        and k["kategorien"]["200"]["parameter"] == ["10898", "10100"],
        "und der Katalog kennt die neue Nummer")
 pruefe(anwendung.nummern_nachziehen() == {}, "beim zweiten Mal ist nichts zu tun")
+
+# 5.1.89 hat dieselben fuenf noch einmal verschoben, 10895-10899 neu belegt
+# und zwei umbenannt. Namen aus LANG_DE.h und LANG_EN.h.
+A = ["10195", "10196", "10197", "10198", "10199"]
+B = ["10895", "10896", "10897", "10898", "10899"]
+C = ["10885", "10886", "10887", "10888", "10894"]
+VOR = ["Status EE: Leistung %", "Aktueller Fehlercode", "Fehlerpriorität",
+       "Aktueller Fehlercode", "Aktueller Wartungscode"]
+NACH = ["Status EE: Leistung", "Aktueller Fehlercode", "Priorität",
+        "Aktueller Fehlercode", "Aktueller Wartungscode"]
+VOR_EN = ["Status EE: Output %", "Current error code", "Error priority",
+          "Current error code", "Current maintenance code"]
+NACH_EN = ["Status EE: Output", "Current error code", "Priority",
+           "Current error code", "Current maintenance code"]
+def _fuenf(fassung, katalog_fassung, nrn, namen):
+    store.save_katalog({"version": katalog_fassung, "kategorien": {
+        "200": {"name": "Allgemein", "parameter": list(nrn)}},
+        "parameter": {n: {"nr": n, "name": t, "unit": ""} for n, t in zip(nrn, namen)}})
+    store.save_config({"einstellungen": dict(store.load_config()["einstellungen"],
+                                             melder="addon"),
+                       "auswahl": store.validate_auswahl([{"nr": n} for n in nrn]),
+                       "namen": {}, "kacheln": []})
+    store.merke_state(info={"version": fassung}, umzug_geprueft="")
+def _firmware(namen):
+    # Was 5.1.89 antwortet - auch unter den alten, jetzt neu belegten Nummern.
+    raus = {n: {"name": t, "unit": ""} for n, t in zip(C, namen)}
+    raus["10885"]["unit"] = "%"
+    raus.update({"10895": {"name": namen[2]}, "10896": {"name": "LPB-Quelle"},
+                 "10897": {"name": namen[4]}, "10898": {"name": namen[2]},
+                 "10899": {"name": "LPB-Quelle"}})
+    return raus
+
+for titel, kat, start, vor, nach in (
+        ("5.1.82 -> 5.1.90", "5.1.82", A, VOR, NACH),
+        ("5.1.88 -> 5.1.90", "5.1.88", B, VOR, NACH),
+        ("5.1.82 -> 5.1.88 -> 5.1.90 ohne neuen Katalog", "5.1.82", B, VOR, NACH),
+        ("5.1.88 -> 5.1.90 englisch", "5.1.88", B, VOR_EN, NACH_EN)):
+    _fuenf("5.1.90", kat, start, vor)
+    NEUE = _firmware(nach)
+    pruefe(anwendung.nummern_nachziehen() == dict(zip(start, C)) and nummern() == C, titel)
+    k = store.load_katalog()
+    pruefe(k["kategorien"]["200"]["parameter"] == C and k["parameter"]["10885"]["unit"] == "%"
+           and k["parameter"]["10887"]["name"] == nach[2],
+           "  Katalog: neue Nummern, neue Namen, Leistung in Prozent")
+
+_fuenf("5.1.88", "5.1.82", A, VOR)
+NEUE = {n: {"name": t} for n, t in zip(B, VOR)}
+pruefe(anwendung.nummern_nachziehen() == dict(zip(A, B)), "5.1.88: weiter nach 10895-10899")
+store.merke_state(info={"version": "5.1.90"})
+NEUE = _firmware(NACH)
+pruefe(anwendung.nummern_nachziehen() == dict(zip(B, C)) and nummern() == C,
+       "und mit dem naechsten Update noch einmal")
+_fuenf("5.1.90", "5.1.90", B, VOR)
+pruefe(anwendung.nummern_nachziehen() == {} and nummern() == B,
+       "ein Katalog aus 5.1.90 meint schon die neuen - bleibt")
+_fuenf("5.1.90", "5.1.82", A, VOR)
+store.merke_state(umzug_geprueft="5.1.90")
+pruefe(anwendung.nummern_nachziehen() == dict(zip(A, C)),
+       "was 1.36.0 unter 5.1.90 nicht fand, wird nachgeholt")
 bsb.Bsb.werte = _werte_alt
 
 m = mp.Publisher("x", 1883, "", "")

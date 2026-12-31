@@ -1,5 +1,19 @@
 # Änderungen
 
+## 1.36.1
+
+Abgleich mit dem Quelltext von BSB-LAN 5.1.90.
+
+- **Die verschobenen Parameter ziehen ein zweites Mal um.** BSB-LAN 5.1.89 hat
+  Leistung, Fehler- und Wartungscodes von 10895–10899 auf 10885–10888 und 10894
+  gelegt und die alten Nummern neu belegt. Ohne diese Fassung stünde dort nach
+  dem Firmware-Update still ein anderer Wert. Der Manager stellt um, egal von
+  welcher Fassung man kommt. Die Entität bekommt dabei eine neue Kennung, ihre
+  Historie beginnt neu.
+- Wer schon auf 5.1.89 oder neuer ist **und** dort den Katalog neu eingelesen
+  hat, prüft seine Auswahl bitte einmal selbst: Ob 10895–10899 alt oder neu
+  gemeint sind, lässt sich dann nicht mehr erkennen.
+
 ## 1.36.0
 
 Abgleich mit dem Quelltext von BSB-LAN 5.1.86, für alle Anlagen und nicht nur

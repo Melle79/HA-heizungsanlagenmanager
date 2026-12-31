@@ -214,36 +214,41 @@ def _erreichbarkeit_pruefen() -> None:
 def nummern_nachziehen() -> dict:
     """Von BSB-LAN verschobene Parameter in den eigenen Listen nachziehen.
 
-    Wer 10195 bis 10199 ausgewählt hatte, bekäme nach dem Update auf 5.1.83
-    nichts mehr – oder den selbst angelegten Parameter, der jetzt dort liegt.
-    Umgezogen wird nur, was zweifelsfrei dasselbe ist: Der Katalog stammt aus
-    der Zeit davor, und unter der neuen Nummer antwortet derselbe Name.
+    Ohne das käme nach dem Update nichts mehr – oder, schlimmer, unter der
+    alten Nummer still ein anderer Wert. Umgezogen wird nur, was zweifelsfrei
+    dasselbe ist: Der Katalog stammt aus der Zeit davor, und unter der neuen
+    Nummer antwortet derselbe Parameter.
     """
     katalog = store.load_katalog()
     state = store.load_state()
     fassung = str((state.get("info") or {}).get("version") or "")
-    if (not fassung or _aelter(fassung, katalog_modul.UMZUG_AB)
-            or not _aelter(katalog.get("version") or "", katalog_modul.UMZUG_AB)
-            or state.get("umzug_geprueft") == fassung):
+    # Die Tabelle gehört zum Merker: Sonst prüfte eine neue Fassung des
+    # Managers nicht nach, was die alte unter derselben Firmware nicht kannte.
+    geprueft = f"{fassung}/{katalog_modul.UMZUEGE[-1][0]}"
+    if not fassung or state.get("umzug_geprueft") == geprueft:
+        return {}
+    umzug = katalog_modul.umzug(fassung, katalog.get("version") or "", _aelter)
+    if not umzug:
         return {}
     config = store.load_config()
     benutzt = ({str(e["nr"]) for e in config["auswahl"] + config["kacheln"]}
                | set(config["namen"]))
     parameter = katalog.get("parameter") or {}
-    offen = {alt: neu for alt, neu in katalog_modul.UMZUG.items()
+    offen = {alt: neu for alt, neu in umzug.items()
              if alt in benutzt and alt in parameter}
-    zu = {}
+    zu, antwort = {}, {}
     if offen:
         antwort = _client().werte(list(offen.values()))
         if not antwort:
             return {}                       # Aussetzer – beim nächsten Mal
         zu = {alt: neu for alt, neu in offen.items()
-              if (antwort.get(neu) or {}).get("name") == parameter[alt].get("name")}
-    store.merke_state(umzug_geprueft=fassung)
+              if katalog_modul.dasselbe(neu, parameter[alt].get("name"),
+                                        (antwort.get(neu) or {}).get("name"))}
+    store.merke_state(umzug_geprueft=geprueft)
     if not zu:
         return {}
 
-    katalog_modul.umziehen(katalog, zu)
+    katalog_modul.umziehen(katalog, zu, antwort)
     store.save_katalog(katalog)
     for eintrag in config["auswahl"] + config["kacheln"]:
         eintrag["nr"] = zu.get(str(eintrag["nr"]), eintrag["nr"])
