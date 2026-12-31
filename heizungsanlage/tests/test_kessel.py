@@ -1431,6 +1431,9 @@ for titel, kat, start, vor, nach in (
     pruefe(k["kategorien"]["200"]["parameter"] == C and k["parameter"]["10885"]["unit"] == "%"
            and k["parameter"]["10887"]["name"] == nach[2],
            "  Katalog: neue Nummern, neue Namen, Leistung in Prozent")
+    a = {e["nr"]: e["einheit"] for e in store.load_config()["auswahl"]}
+    pruefe(a["10885"] == "%" and a["10888"] == "",
+           "  Auswahl: Prozent auch, wenn der Manager selbst meldet")
 
 _fuenf("5.1.88", "5.1.82", A, VOR)
 NEUE = {n: {"name": t} for n, t in zip(B, VOR)}

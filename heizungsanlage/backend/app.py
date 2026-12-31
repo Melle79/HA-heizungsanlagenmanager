@@ -252,6 +252,12 @@ def nummern_nachziehen() -> dict:
     store.save_katalog(katalog)
     for eintrag in config["auswahl"] + config["kacheln"]:
         eintrag["nr"] = zu.get(str(eintrag["nr"]), eintrag["nr"])
+    # Meldet der Manager selbst, kommt die Einheit aus der Auswahl. Wer keine
+    # hatte, bekommt die der neuen Nummer – eine vorhandene bleibt.
+    for eintrag in config["auswahl"]:
+        neu = katalog["parameter"].get(eintrag["nr"]) or {}
+        if eintrag["nr"] in zu.values() and not eintrag.get("einheit") and neu.get("unit"):
+            eintrag.update(store.vorschlag(neu))
     config["auswahl"] = store.validate_auswahl(config["auswahl"])
     config["kacheln"] = store.validate_kacheln(config["kacheln"])
     config["namen"] = {zu.get(nr, nr): name for nr, name in config["namen"].items()}
