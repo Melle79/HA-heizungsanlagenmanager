@@ -1,5 +1,11 @@
 # Änderungen
 
+## 1.36.2
+
+- **Behoben:** Nach dem Umzug der Leistung auf 10885 fehlte das Prozentzeichen,
+  wenn der Manager die Werte selbst nach Home Assistant meldet. Wer mit 1.36.1
+  schon umgezogen ist, öffnet die Auswahl und speichert sie einmal.
+
 ## 1.36.1
 
 Abgleich mit dem Quelltext von BSB-LAN 5.1.90.
